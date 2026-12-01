@@ -702,6 +702,23 @@ config STM32_ADC_LL_OPS
 	---help---
 		Enable low-level ADC ops.
 
+config STM32_ADC_DUAL
+	bool "ADC1/ADC2 regular simultaneous dual mode (STM32H5)"
+	depends on ARCH_CHIP_STM32H5 && STM32_ADC1 && STM32_ADC2 && STM32_ADC1_DMA && !STM32_ADC2_DMA
+	---help---
+		Run ADC1 (master) and ADC2 (slave) in regular simultaneous dual
+		mode.  ADC1's trigger starts both ADCs; each step of the two
+		channel sequences is converted at the same instant.  A single
+		GPDMA channel on ADC1 reads the packed ADC_CDR register, so one
+		transfer-complete interrupt covers both ADCs.
+
+		Both ADCs must be given channel lists of equal length through
+		stm32_adc_initialize().  The ADC1 receive callback gets one
+		32-bit word per sequence step: ADC1 result in bits 15:0 and
+		ADC2 result in bits 31:16.  ADC2 has no DMA, callback or trigger
+		of its own, and must use the same oversampling settings as ADC1.
+		The common clock is configured for synchronous mode.
+
 config STM32_ADC_CHANGE_SAMPLETIME
 	bool "ADC sample time configuration"
 	depends on ((STM32_HAVE_IP_ADC_M3M4_V1 || STM32_HAVE_IP_ADC_M3M4_V2) || STM32_HAVE_IP_ADC_M0_V1 || ARCH_CHIP_STM32F7) && STM32_ADC_LL_OPS

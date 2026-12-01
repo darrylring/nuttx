@@ -439,7 +439,12 @@ static struct stm32_dev_s g_adcpriv2 =
   .intf        = 2,
   .resolution  = CONFIG_STM32_ADC2_RESOLUTION,
   .base        = STM32_ADC2_BASE,
-  .mbase       = STM32_ADC2_BASE,
+
+  /* The common registers (CCR/CDR) live in the ADC12 common block at
+   * ADC1_BASE + 0x300, not in ADC2's own register window.
+   */
+
+  .mbase       = STM32_ADC1_BASE,
   .initialized = false,
 #ifdef ADC2_HAVE_EXTCFG
   .extsel      = ADC2_EXTCFG_VALUE,
@@ -1108,7 +1113,7 @@ static void adc_setupclock(struct stm32_dev_s *priv)
       aerr("ERROR: source clock too high\n");
     }
 
-  adc_modifyreg(priv, STM32_ADC_CCR_OFFSET, ADC_CCR_PRESC_MASK, setbits);
+  adc_modifyregm(priv, STM32_ADC_CCR_OFFSET, ADC_CCR_PRESC_MASK, setbits);
 }
 
 #ifdef ADC_HAVE_OVERSAMPLE
@@ -1350,10 +1355,22 @@ static void adc_dmaconvcallback(DMA_HANDLE handle, uint8_t status, void *arg)
 static void adc_dmacfg(struct stm32_dev_s *priv,
                        struct stm32_gpdma_cfg_s *cfg)
 {
+#ifdef ADC_HAVE_DUAL
+  /* Dual mode: the master's DMA reads the packed common data register,
+   * one 32-bit word (slave result in 31:16, master in 15:0) per step.
+   */
+
+  const uint32_t src_sdw_log2 = 2;
+#else
   const uint32_t src_sdw_log2 = 1;  /* Always 16-bit half-word for ADC_DR */
+#endif
   const uint32_t dst_sdw_log2 = 2;  /* 32-bit word for dmabuffer */
 
+#ifdef ADC_HAVE_DUAL
+  cfg->src_addr   = priv->mbase + STM32_ADC_CDR_OFFSET;
+#else
   cfg->src_addr   = priv->base + STM32_ADC_DR_OFFSET;
+#endif
   cfg->dest_addr  = (uintptr_t)priv->r_dmabuffer;
 
   cfg->request    = (priv->base == STM32_ADC1_BASE)
@@ -1449,6 +1466,25 @@ static int adc_setup(struct adc_dev_s *dev)
   irqstate_t flags;
   uint32_t clrbits;
   uint32_t setbits;
+  bool first = true;
+
+#ifdef ADC_HAVE_DUAL
+  struct stm32_dev_s *other = (dev == &g_adcdev1) ?
+    (struct stm32_dev_s *)g_adcdev2.ad_priv :
+    (struct stm32_dev_s *)g_adcdev1.ad_priv;
+
+  /* Simultaneous mode steps both sequences together, so they must have
+   * the same length.  Whichever ADC is set up second sees both lists.
+   */
+
+  if (other->cchannels != 0 && other->cchannels != priv->cchannels)
+    {
+      aerr("ERROR: dual mode needs equal channel counts (ADC1=%u ADC2=%u)\n",
+           (unsigned)(priv->intf == 1 ? priv->cchannels : other->cchannels),
+           (unsigned)(priv->intf == 1 ? other->cchannels : priv->cchannels));
+      return -EINVAL;
+    }
+#endif
 
   /* Attach the ADC interrupt */
 
@@ -1468,11 +1504,13 @@ static int adc_setup(struct adc_dev_s *dev)
    */
 
 #if defined(CONFIG_STM32_ADC1) && defined(CONFIG_STM32_ADC2)
-  if ((dev == &g_adcdev1 &&
-      !((struct stm32_dev_s *)g_adcdev2.ad_priv)->initialized) ||
-     (dev == &g_adcdev2 &&
-      !((struct stm32_dev_s *)g_adcdev1.ad_priv)->initialized))
+  first = (dev == &g_adcdev1 &&
+           !((struct stm32_dev_s *)g_adcdev2.ad_priv)->initialized) ||
+          (dev == &g_adcdev2 &&
+           !((struct stm32_dev_s *)g_adcdev1.ad_priv)->initialized);
 #endif
+
+  if (first)
     {
       adc_reset(dev);
     }
@@ -1566,6 +1604,37 @@ static int adc_setup(struct adc_dev_s *dev)
 
   /* ADC CCR configuration */
 
+#ifdef ADC_HAVE_DUAL
+  /* The common CCR (dual mode, MDMA, clock) may only be written while both
+   * ADCs are disabled, so whichever ADC is set up first programs it for
+   * the pair and the second leaves it alone.
+   *
+   * Dual mode uses the synchronous clock, here HCLK / 4, which must stay at
+   * or below the 75 MHz ADC clock limit (checked below).
+   */
+
+  if (first)
+    {
+#  if (STM32_ADC_CLK_FREQUENCY / 4) > 75000000
+#    error "ADC dual mode: HCLK / 4 exceeds the 75 MHz ADC clock limit"
+#  endif
+
+      clrbits = ADC_CCR_DUAL_MASK | ADC_CCR_DMACFG | ADC_CCR_MDMA_MASK |
+                ADC_CCR_CKMODE_MASK | ADC_CCR_PRESC_MASK | ADC_CCR_VREFEN |
+                ADC_CCR_TSEN | ADC_CCR_VBATEN;
+      setbits = ADC_CCR_DUAL_SIM | ADC_CCR_MDMA_12_10 |
+                ADC_CCR_CKMODE_SYNCH_DIV4 |
+                (g_adcpriv1.circular ? ADC_CCR_DMACFG : 0);
+
+      adc_internal(priv, &setbits);
+
+      adc_modifyregm(priv, STM32_ADC_CCR_OFFSET, clrbits, setbits);
+
+      /* PRESC is unused with a synchronous clock, but keep it sane */
+
+      adc_setupclock(priv);
+    }
+#else
   clrbits = ADC_CCR_PRESC_MASK | ADC_CCR_VREFEN |
             ADC_CCR_TSEN | ADC_CCR_VBATEN;
   setbits = ADC_CCR_CKMODE_ASYCH;
@@ -1575,6 +1644,7 @@ static int adc_setup(struct adc_dev_s *dev)
   adc_modifyregm(priv, STM32_ADC_CCR_OFFSET, clrbits, setbits);
 
   adc_setupclock(priv);
+#endif
 
 #ifdef ADC_HAVE_OVERSAMPLE
   if (priv->oversample)

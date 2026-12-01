@@ -583,6 +583,9 @@
 #define ADC_CCR_DMACFG              (1 << 13)                 /* DMA configuration (for dual ADC mode) */
 #define ADC_CCR_MDMA_SHIFT          (14)
 #define ADC_CCR_MDMA_MASK           (3 << ADC_CCR_MDMA_SHIFT)
+#  define ADC_CCR_MDMA_DISABLED     (0 << ADC_CCR_MDMA_SHIFT) /* MDMA mode disabled */
+#  define ADC_CCR_MDMA_12_10        (2 << ADC_CCR_MDMA_SHIFT) /* 32-bit CDR words, 12/10-bit resolution */
+#  define ADC_CCR_MDMA_8_6          (3 << ADC_CCR_MDMA_SHIFT) /* 16-bit CDR words, 8/6-bit resolution */
 
 #define ADC_CCR_CKMODE_SHIFT        (16)      /* Bits 16-17: ADC clock mode */
 #define ADC_CCR_CKMODE_MASK         (3 << ADC_CCR_CKMODE_SHIFT)

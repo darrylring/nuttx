@@ -87,6 +87,14 @@
 #  undef CONFIG_STM32_TIM15_ADC2
 #endif
 
+/* Dual ADC mode (ADC1 master + ADC2 slave) */
+
+#undef ADC_HAVE_DUAL
+#if defined(CONFIG_STM32_ADC_DUAL) && defined(CONFIG_STM32_ADC1) && \
+    defined(CONFIG_STM32_ADC2)
+#  define ADC_HAVE_DUAL 1
+#endif
+
 /* DMA support */
 
 #undef ADC_HAVE_DMA
